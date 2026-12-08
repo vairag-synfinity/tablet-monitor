@@ -15,10 +15,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -208,6 +210,7 @@ func main() {
 	flag.IntVar(&o.Kbps, "bitrate", 0, "video bitrate in kbit/s (default: 4000 over USB, 3000 over Wi-Fi)")
 	flag.IntVar(&o.Monitor, "monitor", 0, "monitor number from -list (default: the virtual display)")
 	flag.BoolVar(&o.List, "list", false, "list monitors and exit")
+	keepScreen := flag.Bool("keep-screen", false, "leave the extra screen on after closing tabmon")
 	noBackup := flag.Bool("no-backup", false, "don't keep a standby link on the other path (cable/Wi-Fi)")
 	flag.StringVar(&o.TestH264, "test-h264", "", "testing only: send this H.264 file")
 	installDriver := flag.Bool("install-driver", false, "internal: first-run setup step that needs admin rights")
@@ -416,8 +419,30 @@ func main() {
 		}
 	}()
 
-	logf("ready - drag windows onto the tablet screen, or use touch on the tablet (Ctrl+C to stop)")
+	// Closing: the X button, Ctrl+C, logging off or shutting down all end up here. Stop capturing and
+	// switch the extra screen off (unless -keep-screen), so windows go back to the main screen.
+	var once sync.Once
+	shutdown := func() {
+		once.Do(func() {
+			s.Stop()
+			if !*keepScreen {
+				screenOff(s)
+			}
+			logf("stopped")
+		})
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sig
+		shutdown()
+		os.Exit(0)
+	}()
+
+	logf("ready - drag windows onto the tablet screen, or use touch on the tablet")
+	logf("to stop: close this window or press Ctrl+C (the extra screen turns off)")
 	err = s.Run(func(au []byte) { links.SendVideo(au, isKey(au)) })
+	shutdown()
 	if err != nil {
 		logf("capture stopped: %v", err)
 		pause()

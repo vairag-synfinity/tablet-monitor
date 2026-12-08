@@ -90,12 +90,7 @@ func monitors() []monitor {
 		dev := syscall.UTF16ToString(mi.SzDevice[:])
 		ad := adapterFor(dev)
 		l := strings.ToLower(ad)
-		virt := false
-		for _, k := range []string{"virtual", "idd", "parsec", "usbmmidd", "dummy", "spacedesk", "deskreen"} {
-			if strings.Contains(l, k) {
-				virt = true
-			}
-		}
+		virt := isVirtualAdapter(l)
 		out = append(out, monitor{Index: len(out) + 1, Device: dev, Adapter: ad, R: mi.RcMonitor,
 			Primary: mi.DwFlags&1 != 0, Virtual: virt})
 		return 1

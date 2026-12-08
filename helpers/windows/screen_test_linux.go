@@ -86,3 +86,4 @@ func osName() string       { return "Linux test" }
 
 func firstRunSetup(Options) error { return nil }
 func installDriverElevated() int  { return 1 }
+func screenOff(Screen)            {}

@@ -145,6 +145,15 @@ func firstRunSetup(o Options) error {
 			return fmt.Errorf("setup failed (code %d). Details: %s", code, filepath.Join(vddDir, "setup.log"))
 		}
 	}
+	if vddInstalled() && attachVirtual(o.W, o.H) { // switched off when tabmon last closed: turn it on
+		for i := 0; i < 10 && !hasVirtualMonitor(); i++ {
+			time.Sleep(300 * time.Millisecond)
+		}
+		if hasVirtualMonitor() {
+			logf("extra screen turned on")
+			return nil
+		}
+	}
 	logf("waiting for the extra screen to appear...")
 	for i := 0; i < 25; i++ {
 		if hasVirtualMonitor() {
@@ -348,4 +357,80 @@ func setScreenMode(w, h int) error {
 	pChangeDisplaySettingsExW.Call(0, 0, 0, 0, 0) // apply
 	time.Sleep(time.Second)
 	return nil
+}
+
+// ---------------------------------------------------------------- turning the screen on / off
+
+type displayAdapter struct {
+	Name     string // \\.\DISPLAYn
+	Desc     string // adapter name, e.g. "Virtual Display Driver"
+	Attached bool   // part of the desktop (turned on)
+}
+
+func displayAdapters() []displayAdapter {
+	var out []displayAdapter
+	for i := uint32(0); ; i++ {
+		var dd displayDevice
+		dd.Cb = uint32(unsafe.Sizeof(dd))
+		if r, _, _ := pEnumDisplayDevicesW.Call(0, uintptr(i), uintptr(unsafe.Pointer(&dd)), 0); r == 0 {
+			return out
+		}
+		out = append(out, displayAdapter{Name: syscall.UTF16ToString(dd.DeviceName[:]),
+			Desc: syscall.UTF16ToString(dd.DeviceString[:]), Attached: dd.StateFlags&1 != 0})
+	}
+}
+
+func isVirtualAdapter(desc string) bool {
+	l := strings.ToLower(desc)
+	for _, k := range []string{"virtual", "idd", "parsec", "usbmmidd", "dummy", "spacedesk", "deskreen"} {
+		if strings.Contains(l, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// attachVirtual turns on a switched-off virtual screen at w x h, right of the main screen.
+func attachVirtual(w, h int) bool {
+	var primary monitor
+	for _, m := range monitors() {
+		if m.Primary {
+			primary = m
+		}
+	}
+	for _, a := range displayAdapters() {
+		if a.Attached || !strings.Contains(strings.ToLower(a.Desc), "virtual display") {
+			continue
+		}
+		var dm devMode
+		dm.Size = uint16(unsafe.Sizeof(dm))
+		dm.PelsWidth, dm.PelsHeight, dm.BitsPerPel, dm.DisplayFrequency = uint32(w), uint32(h), 32, 60
+		dm.PositionX, dm.PositionY = primary.R.Right, primary.R.Top
+		dm.Fields = 0x80000 | 0x100000 | 0x20 | 0x40000 | 0x400000 // size, position, bits, frequency
+		r, _, _ := pChangeDisplaySettingsExW.Call(uintptr(unsafe.Pointer(u16(a.Name))), uintptr(unsafe.Pointer(&dm)), 0,
+			0x1|0x10000000 /* CDS_UPDATEREGISTRY | CDS_NORESET */, 0)
+		if int32(r) == 0 {
+			pChangeDisplaySettingsExW.Call(0, 0, 0, 0, 0)
+			return true
+		}
+	}
+	return false
+}
+
+// screenOff switches the shared screen off if it's a virtual one (like "Disconnect this display").
+// Windows moves the windows that were on it back to the main screen.
+func screenOff(scr Screen) {
+	ws, ok := scr.(*winScreen)
+	if !ok || !ws.mon.Virtual || ws.mon.Primary {
+		return
+	}
+	var dm devMode
+	dm.Size = uint16(unsafe.Sizeof(dm))
+	dm.Fields = 0x80000 | 0x100000 | 0x20 // width = height = 0 at position 0,0 = detach
+	r, _, _ := pChangeDisplaySettingsExW.Call(uintptr(unsafe.Pointer(u16(ws.mon.Device))), uintptr(unsafe.Pointer(&dm)), 0,
+		0x1|0x10000000, 0)
+	if int32(r) == 0 {
+		pChangeDisplaySettingsExW.Call(0, 0, 0, 0, 0)
+		logf("extra screen turned off")
+	}
 }

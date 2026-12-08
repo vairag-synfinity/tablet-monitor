@@ -16,7 +16,9 @@ EVERY DAY
   Open the app on the tablet, double-click tabmon.exe.
   USB cable (faster) or same Wi-Fi - both work. If you use both, it keeps
   the other one as a backup and switches by itself if one drops.
-  Close the window to stop.
+  To stop: close the black window (X) or press Ctrl+C in it.
+  The extra screen turns off by itself and your windows move back to
+  the main screen. It turns on again the next time you start tabmon.
 
 TOUCH ON THE TABLET
   Tap = click            Drag with one finger = drag windows/files
@@ -33,6 +35,7 @@ OPTIONS (Command Prompt in this folder)
   tabmon -host 192.168.7.69   connect to this tablet address on Wi-Fi
   tabmon -fps 60 -bitrate 6000   smoother motion (good with the USB cable)
   tabmon -no-backup           don't keep the backup (cable/Wi-Fi) link
+  tabmon -keep-screen         leave the extra screen on after closing
 
 IF SOMETHING GOES WRONG
   Send the text in the tabmon window, and the file
