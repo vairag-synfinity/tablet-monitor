@@ -43,6 +43,39 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
+# --gui: started by the Tablet Monitor window. Its lines on stdin are the pairing code or "quit";
+# stdin closing (the window went away) also means quit.
+GUI = {"on": False, "lines": None, "quit": None}
+
+
+def start_gui_input():
+    import queue
+    GUI["on"], GUI["lines"] = True, queue.Queue()
+
+    def reader():
+        for line in sys.stdin:
+            line = line.strip()
+            if line == "quit":
+                break
+            GUI["lines"].put(line)
+        q = GUI["quit"]
+        if q:
+            q()
+        else:
+            os._exit(0)                  # nothing to clean up yet (the virtual screen dies with us)
+    threading.Thread(target=reader, daemon=True).start()
+
+
+def read_pin():
+    prompt = "Type the 6-digit code shown on the tablet: "
+    if GUI["on"]:
+        print(prompt, flush=True)
+        return GUI["lines"].get()
+    if not sys.stdin.isatty():
+        raise RuntimeError("pairing needed: run tablet-monitor in a terminal once")
+    return input(prompt)
+
+
 def screen_stream_serial(node_id):
     """Map Mutter's PipeWire node *id* to the node's object.serial (what pipewiresrc target-object expects).
 
@@ -356,9 +389,7 @@ class TabletLink:
                 log("paired with the tablet; you won't be asked again")
                 return
             if t == "pin?":
-                if not sys.stdin.isatty():
-                    raise RuntimeError("pairing needed: run tablet-monitor in a terminal once")
-                pin = "".join(ch for ch in input("Type the 6-digit code shown on the tablet: ") if ch.isdigit())
+                pin = "".join(ch for ch in read_pin() if ch.isdigit())
                 self._send(0x1, f"pin:{pin}".encode())
             elif t == "denied":
                 raise RuntimeError("wrong pairing code")
@@ -592,7 +623,10 @@ def main():
     ap.add_argument("--embedded-cursor", action="store_true",
                     help="draw the cursor into the video (old way) instead of on the tablet")
     ap.add_argument("--stats", action="store_true", help="print latency numbers every second")
+    ap.add_argument("--gui", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.gui:
+        start_gui_input()
     w, h = map(int, args.size.lower().split("x"))
 
     Gst.init(None)
@@ -796,8 +830,12 @@ def main():
     threading.Thread(target=heartbeat, daemon=True).start()
     GLib.timeout_add(50, housekeeping)
     GLib.timeout_add_seconds(30, stats)
+    loop = GLib.MainLoop()
+    GUI["quit"] = lambda: GLib.idle_add(loop.quit)
+    import signal
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: loop.quit() or False)
     try:
-        GLib.MainLoop().run()
+        loop.run()
     except KeyboardInterrupt:
         pass
     finally:

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -134,7 +133,6 @@ func (l *Link) pair(name string, standby bool) error {
 	if err := l.send(0x1, []byte(hello)); err != nil {
 		return err
 	}
-	stdin := bufio.NewReader(os.Stdin)
 	for {
 		l.conn.SetReadDeadline(time.Now().Add(wait))
 		op, p, err := l.recv()
@@ -153,8 +151,12 @@ func (l *Link) pair(name string, standby bool) error {
 			logf("paired with the tablet; you won't be asked again")
 			return nil
 		case t == "pin?":
-			fmt.Print("Type the 6-digit code shown on the tablet: ")
-			line, _ := stdin.ReadString('\n')
+			if guiMode {
+				fmt.Println("Type the 6-digit code shown on the tablet:")
+			} else {
+				fmt.Print("Type the 6-digit code shown on the tablet: ")
+			}
+			line := readLine()
 			digits := strings.Map(func(r rune) rune {
 				if r >= '0' && r <= '9' {
 					return r

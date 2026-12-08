@@ -10,3 +10,6 @@ helpers/windows/vendor/
 helpers/mac/tabmon
 __pycache__/
 *.pyc
+*.syso
+helpers/windows/setup/payload.zip
+helpers/mac/platform-tools/

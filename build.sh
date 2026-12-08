@@ -20,7 +20,8 @@ if [ ! -f signing.p12 ]; then
 fi
 
 rm -rf $OUT && mkdir -p $OUT/classes
-$BT/aapt2 link -o $OUT/base.apk -I $JAR --manifest AndroidManifest.xml -A assets
+$BT/aapt2 compile --dir res -o $OUT/res.zip
+$BT/aapt2 link -o $OUT/base.apk -I $JAR --manifest AndroidManifest.xml -A assets $OUT/res.zip
 javac --release 11 -nowarn -classpath $JAR -d $OUT/classes $(find src -name '*.java')
 $BT/d8 --min-api 24 --lib $JAR --output $OUT $(find $OUT/classes -name '*.class')
 (cd $OUT && zip -q base.apk classes.dex)

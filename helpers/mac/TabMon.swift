@@ -27,6 +27,7 @@ struct Options {
     var host: String? = nil
     var width = 1280, height = 720, fps = 0, kbps = 0   // 0 = automatic (USB 60 fps / Wi-Fi 30 fps)
     var noBackup = false                                // true = no standby link on the other path
+    var gui = false                                     // started by the Tablet Monitor app
 }
 
 func parseOptions() -> Options {
@@ -38,6 +39,7 @@ func parseOptions() -> Options {
         case "--fps": o.fps = Int(it.next() ?? "") ?? 0
         case "--bitrate": o.kbps = Int(it.next() ?? "") ?? 0
         case "--no-backup": o.noBackup = true
+        case "--gui": o.gui = true
         case "--size":
             let p = (it.next() ?? "").split(separator: "x").compactMap { Int($0) }
             if p.count == 2 { o.width = p[0]; o.height = p[1] }
@@ -411,7 +413,7 @@ final class TabletLink {
                 return
             }
             if t == "pin?" {
-                print("Type the 6-digit code shown on the tablet: ", terminator: ""); fflush(stdout)
+                print("Type the 6-digit code shown on the tablet: ", terminator: opts.gui ? "\n" : ""); fflush(stdout)
                 let pin = (readLine() ?? "").filter { $0.isNumber }
                 sendText("pin:\(pin)")
             }

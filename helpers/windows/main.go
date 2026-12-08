@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -48,6 +49,39 @@ type Options struct {
 	List     bool
 	TestH264 string // Linux test only: stream this H.264 file instead of capturing
 }
+
+// ---------------------------------------------------------------- input from the user
+
+// guiMode: started by the Tablet Monitor window (-gui). Lines on stdin are the pairing code or
+// "quit"; stdin closing (the window went away) also means quit.
+var guiMode bool
+var inputLines = make(chan string, 8)
+var quitHook atomic.Pointer[func()]
+
+func startInput() {
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			t := strings.TrimSpace(sc.Text())
+			if guiMode && t == "quit" {
+				break
+			}
+			select {
+			case inputLines <- t:
+			default:
+			}
+		}
+		if guiMode {
+			if f := quitHook.Load(); f != nil {
+				(*f)()
+			}
+			os.Exit(0)
+		}
+	}()
+}
+
+// readLine waits for one line typed by the user (or sent by the window).
+func readLine() string { return <-inputLines }
 
 func logf(format string, a ...any) {
 	fmt.Printf("%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
@@ -214,10 +248,12 @@ func main() {
 	noBackup := flag.Bool("no-backup", false, "don't keep a standby link on the other path (cable/Wi-Fi)")
 	flag.StringVar(&o.TestH264, "test-h264", "", "testing only: send this H.264 file")
 	installDriver := flag.Bool("install-driver", false, "internal: first-run setup step that needs admin rights")
+	flag.BoolVar(&guiMode, "gui", false, "internal: started by the Tablet Monitor window")
 	flag.Parse()
 	if *installDriver {
 		os.Exit(installDriverElevated())
 	}
+	startInput()
 	fmt.Sscanf(*size, "%dx%d", &o.W, &o.H)
 	fixedKbps := o.Kbps
 	quality := func(usb bool) (int, int) {
@@ -431,6 +467,7 @@ func main() {
 			logf("stopped")
 		})
 	}
+	quitHook.Store(&shutdown)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -459,8 +496,8 @@ func hostName() string {
 
 // pause keeps the console window open when the app was started by double-click.
 func pause() {
-	if osName() == "Windows" {
+	if osName() == "Windows" && !guiMode {
 		fmt.Print("Press Enter to close...")
-		bufio.NewReader(os.Stdin).ReadString('\n')
+		readLine()
 	}
 }

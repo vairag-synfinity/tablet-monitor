@@ -29,6 +29,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
 
     private SurfaceView surface;
     private TextView overlay;
+    private ClockView clock;
+    private boolean streaming, infoShown;
     private CursorLayer cursorView;
     private StreamServer server;
     private Beacon beacon;
@@ -73,6 +75,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
             return true;
         });
         root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+
+        // Desk clock: the idle screen while no computer is connected. Tap = next theme, hold = menu.
+        clock = new ClockView(this);
+        clock.setOnClickListener(v -> clock.nextTheme());
+        clock.setOnLongClickListener(v -> { showMenu(); return true; });
+        clock.setListener(t -> applyBrightness());
+        root.addView(clock, root.indexOfChild(overlay), new FrameLayout.LayoutParams(-1, -1));
+        overlay.setOnClickListener(v -> { if (infoShown) { infoShown = false; showWaiting(null); } });
+        android.content.Intent bat = registerReceiver(batteryReceiver,
+                new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+        if (bat != null) batteryReceiver.onReceive(this, bat);
         setContentView(root);
         showWaiting("Starting...");
     }
@@ -342,6 +355,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     protected void onDestroy() {
         if (server != null) server.shutdown();
         if (beacon != null) beacon.shutdown();
+        try { unregisterReceiver(batteryReceiver); } catch (IllegalArgumentException ignored) { }
         super.onDestroy();
     }
 
@@ -359,8 +373,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
                 wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "tabmon");
                 wifiLock.setReferenceCounted(false);
             }
-            if (active) { wifiLock.acquire(); overlay.setVisibility(View.GONE); }
-            else { wifiLock.release(); cursorView.setVisibility(View.GONE); showWaiting(null); }
+            streaming = active;
+            if (active) {
+                wifiLock.acquire(); overlay.setVisibility(View.GONE);
+                infoShown = false; clock.setVisibility(View.GONE); applyBrightness();
+            } else { wifiLock.release(); cursorView.setVisibility(View.GONE); showWaiting(null); }
         });
     }
 
@@ -376,7 +393,100 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
 
     @Override
     public void onStatus(String msg) {
-        ui.post(() -> { if (overlay.getVisibility() == View.VISIBLE) showWaiting(msg); });
+        ui.post(() -> { if (!streaming) showWaiting(msg); });
+    }
+
+    private final android.content.BroadcastReceiver batteryReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+            int level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+            int scale = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
+            int st = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, 0);
+            boolean ch = st == android.os.BatteryManager.BATTERY_STATUS_CHARGING || st == android.os.BatteryManager.BATTERY_STATUS_FULL;
+            if (level >= 0 && clock != null) clock.setBattery(level * 100 / Math.max(1, scale), ch);
+        }
+    };
+
+    private void showMenu() {
+        new android.app.AlertDialog.Builder(this)
+                .setItems(new String[]{"Next theme", "Choose theme / layout…", "Time zones…", "Connection info",
+                        "Forget all paired computers"}, (d, which) -> {
+                    if (which == 0) clock.nextTheme();
+                    else if (which == 1) chooseTheme();
+                    else if (which == 2) timeZoneMenu();
+                    else if (which == 3) { infoShown = true; showWaiting(null); }
+                    else new android.app.AlertDialog.Builder(this)
+                            .setMessage("Forget all paired computers? They will need the pairing code again.")
+                            .setPositiveButton("Forget", (d2, w2) -> { server.forgetPaired(); showWaiting(null); })
+                            .setNegativeButton("Cancel", null).show();
+                }).show();
+    }
+
+    private void chooseTheme() {
+        String[] names = new String[ClockView.THEMES.length];
+        String[] styles = {"digital", "analog", "big date", "flip cards", "minimal", "stacked", "world clocks", "world dials"};
+        for (int i = 0; i < names.length; i++) names[i] = ClockView.THEMES[i].name + "  (" + styles[ClockView.THEMES[i].style] + ")";
+        int cur = java.util.Arrays.asList(ClockView.THEMES).indexOf(clock.theme());
+        new android.app.AlertDialog.Builder(this).setTitle("Theme")
+                .setSingleChoiceItems(names, cur, (d, i) -> { clock.setTheme(i); d.dismiss(); }).show();
+    }
+
+    private void timeZoneMenu() {
+        String main = clock.mainZone().isEmpty() ? "tablet's own (" + ClockView.zoneName(java.util.TimeZone.getDefault().getID()) + ")"
+                : ClockView.zoneName(clock.mainZone());
+        new android.app.AlertDialog.Builder(this).setTitle("Time zones")
+                .setItems(new String[]{"Main clock: " + main, "World clocks (" + clock.worldZones().size() + " of "
+                        + ClockView.MAX_WORLD + ")…", "Remove all world clocks"}, (d, which) -> {
+                    if (which == 0) chooseMainZone();
+                    else if (which == 1) chooseWorldZones();
+                    else clock.setWorldZones(new ArrayList<>());
+                }).show();
+    }
+
+    private void chooseMainZone() {
+        int n = ClockView.ZONES.length;
+        String[] names = new String[n + 1];
+        names[0] = "Tablet's own time zone";
+        int cur = 0;
+        for (int i = 0; i < n; i++) {
+            names[i + 1] = ClockView.ZONES[i][0];
+            if (ClockView.ZONES[i][1].equals(clock.mainZone())) cur = i + 1;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Main clock")
+                .setSingleChoiceItems(names, cur, (d, i) -> {
+                    clock.setMainZone(i == 0 ? "" : ClockView.ZONES[i - 1][1]);
+                    d.dismiss();
+                }).show();
+    }
+
+    private void chooseWorldZones() {
+        int n = ClockView.ZONES.length;
+        String[] names = new String[n];
+        boolean[] on = new boolean[n];
+        List<String> sel = clock.worldZones();
+        for (int i = 0; i < n; i++) { names[i] = ClockView.ZONES[i][0]; on[i] = sel.contains(ClockView.ZONES[i][1]); }
+        new android.app.AlertDialog.Builder(this).setTitle("World clocks (up to " + ClockView.MAX_WORLD + ")")
+                .setMultiChoiceItems(names, on, (d, i, checked) -> {
+                    String id = ClockView.ZONES[i][1];
+                    if (checked && !sel.contains(id)) {
+                        if (sel.size() >= ClockView.MAX_WORLD) {
+                            ((android.app.AlertDialog) d).getListView().setItemChecked(i, false);
+                            on[i] = false;
+                            android.widget.Toast.makeText(this, "Up to " + ClockView.MAX_WORLD + " world clocks",
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        sel.add(id);
+                    } else if (!checked) sel.remove(id);
+                })
+                .setPositiveButton("OK", (d, w) -> clock.setWorldZones(sel))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    /** Night theme dims the screen while the clock is showing; otherwise the system brightness is used. */
+    private void applyBrightness() {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        float want = clock != null && clock.getVisibility() == View.VISIBLE && !streaming ? clock.theme().brightness : -1f;
+        if (lp.screenBrightness != want) { lp.screenBrightness = want; getWindow().setAttributes(lp); }
     }
 
     private void showWaiting(String extra) {
@@ -386,6 +496,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
                     + "\n\nOnly do this for your own computer.");
             overlay.setTextSize(30);
             overlay.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (!infoShown && clock != null) {
+            overlay.setVisibility(View.GONE);
+            List<String> ips = localIps();
+            int n = server != null ? server.pairedCount() : 0;
+            clock.setStatus("Ready for your computer (USB cable" + (ips.isEmpty() ? "" : " or Wi-Fi " + ips.get(0)) + ")  ·  "
+                    + n + " paired  ·  tap: theme  ·  hold: menu" + (extra != null ? "  ·  " + extra : ""));
+            clock.setVisibility(streaming ? View.GONE : View.VISIBLE);
+            applyBrightness();
             return;
         }
         overlay.setTextSize(17);
@@ -399,6 +519,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         s.append("\n\nThe first time, click \"Advanced\" → \"Proceed\" on the warning page.");
         int n = server != null ? server.pairedCount() : 0;
         s.append("\n\n").append(n == 0 ? "No computers paired yet." : n + " paired computer(s). Long-press here to forget them.");
+        s.append("\n\nTap to go back to the clock.");
         if (extra != null) s.append("\n\n").append(extra);
         overlay.setText(s.toString());
         overlay.setVisibility(View.VISIBLE);
