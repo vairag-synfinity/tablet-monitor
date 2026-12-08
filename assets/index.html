@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tablet Monitor</title>
+<style>
+  :root { color-scheme: light dark; --accent:#2f6fde; }
+  body { font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 640px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 24px; margin-bottom: 4px; }
+  .sub { opacity: .7; margin-top: 0; }
+  button { font: inherit; padding: 12px 22px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  button.stop { background: #c0392b; }
+  button:disabled { opacity: .5; cursor: default; }
+  select { font: inherit; padding: 8px; border-radius: 6px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 20px 0; }
+  #status { padding: 12px 14px; border-radius: 8px; background: rgba(127,127,127,.12); }
+  .err { color: #e74c3c; }
+  #stats { font-variant-numeric: tabular-nums; opacity: .8; font-size: 14px; }
+  ol { padding-left: 20px; }
+</style>
+</head>
+<body>
+<h1>Tablet Monitor</h1>
+<p class="sub">Show this computer's screen on the tablet. Nothing to install.</p>
+
+<div class="row">
+  <label>Quality
+    <select id="quality">
+      <option value="1280x720@30:4000">720p · 30 fps (recommended)</option>
+      <option value="1280x720@60:6000">720p · 60 fps (smoothest motion)</option>
+      <option value="1280x720@30:8000">720p · 30 fps · extra sharp text</option>
+      <option value="960x540@30:2500">540p · 30 fps (weak Wi-Fi)</option>
+    </select>
+  </label>
+</div>
+<div class="row">
+  <button id="start">Start sharing</button>
+  <button id="stop" class="stop" disabled>Stop</button>
+</div>
+<div id="status">Ready. Click <b>Start sharing</b> and choose a screen or window.</div>
+<p id="stats"></p>
+
+<ol>
+  <li>Keep this tab open while sharing. You can switch to other windows.</li>
+  <li>Choose <b>Entire screen</b> to mirror everything, or a single <b>window</b>.</li>
+  <li>Works in Chrome, Edge (Windows, Mac, Linux) and Safari 16.4+ (Mac).</li>
+</ol>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const statusEl = $("status"), statsEl = $("stats");
+let session = null;
+
+function setStatus(html, isErr) {
+  statusEl.innerHTML = html;
+  statusEl.classList.toggle("err", !!isErr);
+}
+
+function checkSupport() {
+  if (!window.isSecureContext) return "This page must be opened with <b>https://</b>.";
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia)
+    return "This browser can't share the screen. Please use Chrome, Edge or Safari.";
+  if (!window.VideoEncoder || !window.VideoFrame)
+    return "This browser is too old (no WebCodecs). Please update Chrome/Edge, or use Safari 16.4+.";
+  return null;
+}
+const unsupported = checkSupport();
+if (unsupported) { setStatus(unsupported, true); $("start").disabled = true; }
+
+$("start").onclick = () => start().catch(e => { stop(); setStatus("Could not start: " + e.message, true); });
+$("stop").onclick = () => { stop(); setStatus("Stopped."); };
+
+// ---------- H.264 helpers ----------
+function isAnnexB(b) {
+  return b.length > 4 && b[0] === 0 && b[1] === 0 && (b[2] === 1 || (b[2] === 0 && b[3] === 1));
+}
+// Parse avcC (from decoderConfig.description) -> {lenSize, sps:[], pps:[]}
+function parseAvcC(desc) {
+  const d = new Uint8Array(desc instanceof ArrayBuffer ? desc : desc.buffer.slice(desc.byteOffset, desc.byteOffset + desc.byteLength));
+  const lenSize = (d[4] & 3) + 1;
+  let p = 5; const sps = [], pps = [];
+  let n = d[p++] & 0x1f;
+  for (let i = 0; i < n; i++) { const l = (d[p] << 8) | d[p + 1]; p += 2; sps.push(d.slice(p, p + l)); p += l; }
+  n = d[p++];
+  for (let i = 0; i < n; i++) { const l = (d[p] << 8) | d[p + 1]; p += 2; pps.push(d.slice(p, p + l)); p += l; }
+  return { lenSize, sps, pps };
+}
+const START = new Uint8Array([0, 0, 0, 1]);
+function avccToAnnexB(b, avcc, key) {
+  const parts = [];
+  if (key) for (const n of [...avcc.sps, ...avcc.pps]) { parts.push(START, n); }
+  let p = 0;
+  while (p + avcc.lenSize <= b.length) {
+    let l = 0;
+    for (let i = 0; i < avcc.lenSize; i++) l = (l << 8) | b[p + i];
+    p += avcc.lenSize;
+    parts.push(START, b.subarray(p, p + l));
+    p += l;
+  }
+  const out = new Uint8Array(parts.reduce((s, x) => s + x.length, 0));
+  let o = 0; for (const x of parts) { out.set(x, o); o += x.length; }
+  return out;
+}
+
+// ---------- pairing: only computers that typed the tablet's code may stream ----------
+function pair(ws) {
+  return new Promise((ok, fail) => {
+    const name = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "Browser";
+    ws.onmessage = ev => {
+      const t = typeof ev.data === "string" ? ev.data : "";
+      if (t === "ok") ok();
+      else if (t.startsWith("paired:")) { localStorage.setItem("tabmonToken", t.slice(7)); ok(); }
+      else if (t === "pin?") {
+        setStatus("Look at the tablet and type the 6-digit code.");
+        const pin = (prompt("Pairing code shown on the tablet:") || "").replace(/\D/g, "");
+        ws.send("pin:" + pin);
+      } else if (t === "denied") fail(new Error("wrong pairing code"));
+    };
+    ws.onclose = () => fail(new Error("the tablet closed the connection"));
+    ws.send(`hello:${name} browser:${localStorage.getItem("tabmonToken") || ""}`);
+  });
+}
+
+// ---------- main ----------
+async function start() {
+  const [res, rest] = $("quality").value.split("@");
+  const [W, H] = res.split("x").map(Number);
+  const [FPS, KBPS] = rest.split(":").map(Number);
+
+  setStatus("Connecting to the tablet…");
+  const ws = new WebSocket(`wss://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = () => fail(new Error("can't reach the tablet")); });
+  await pair(ws);
+
+  setStatus("Choose what to share…");
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: { frameRate: { ideal: FPS, max: FPS }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    audio: false,
+  });
+  const track = stream.getVideoTracks()[0];
+  if ("contentHint" in track) track.contentHint = "detail";   // favour sharp text
+
+  // Pick an encoder config the browser supports (hardware first).
+  const base = { width: W, height: H, bitrate: KBPS * 1000, framerate: FPS, latencyMode: "realtime", bitrateMode: "variable" };
+  const candidates = [];
+  for (const codec of ["avc1.42E01F", "avc1.42E028", "avc1.4D401F", "avc1.640028"])  // baseline first: no B-frames, low latency
+    for (const hw of ["prefer-hardware", "no-preference"])
+      for (const fmt of ["annexb", null])
+        candidates.push(Object.assign({}, base, { codec, hardwareAcceleration: hw }, fmt ? { avc: { format: fmt } } : {}));
+  let config = null;
+  for (const c of candidates) {
+    try { if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; } } catch (e) {}
+  }
+  if (!config) throw new Error("this browser can't encode H.264");
+
+  const s = session = { ws, stream, track, needKey: true, frames: 0, sent: 0, bytes: 0, avcc: null, closed: false, tabletFps: 0 };
+  const header = new Uint8Array(5);
+  header[1] = W >> 8; header[2] = W & 255; header[3] = H >> 8; header[4] = H & 255;
+
+  const encoder = s.encoder = new VideoEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description) s.avcc = parseAvcC(meta.decoderConfig.description);
+      let data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      const key = chunk.type === "key";
+      if (!isAnnexB(data) && s.avcc) data = avccToAnnexB(data, s.avcc, key);
+      if (ws.readyState !== 1) return;
+      const msg = new Uint8Array(5 + data.length);
+      header[0] = key ? 1 : 0;
+      msg.set(header); msg.set(data, 5);
+      ws.send(msg);
+      s.sent++; s.bytes += msg.length;
+    },
+    error: e => { setStatus("Encoder error: " + e.message, true); stop(); },
+  });
+  encoder.configure(config);
+
+  // Letterbox every source frame into a fixed W×H canvas (keeps aspect ratio on the tablet).
+  const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(W, H) : Object.assign(document.createElement("canvas"), { width: W, height: H });
+  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+  ctx.fillStyle = "#000";
+  ctx.imageSmoothingQuality = "high";
+  let lastKeyAt = 0;
+  const t0 = performance.now();
+
+  function encodeFrom(source, sw, sh) {
+    if (s.closed) return;
+    // Drop frames instead of queueing them: stale frames are what make it feel laggy.
+    if (encoder.encodeQueueSize > 1 || ws.bufferedAmount > 400000) return;
+    const scale = Math.min(W / sw, H / sh);
+    const dw = Math.round(sw * scale), dh = Math.round(sh * scale);
+    ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(source, (W - dw) >> 1, (H - dh) >> 1, dw, dh);
+    const now = performance.now();
+    const frame = new VideoFrame(canvas, { timestamp: Math.round((now - t0) * 1000) });
+    const key = s.needKey || now - lastKeyAt > 3000;
+    if (key) { s.needKey = false; lastKeyAt = now; }
+    encoder.encode(frame, { keyFrame: key });
+    frame.close();
+    s.frames++;
+  }
+
+  if (window.MediaStreamTrackProcessor) {
+    // Chrome / Edge: frames arrive only when the screen changes, and keep flowing in background tabs.
+    const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    s.reader = reader;
+    (async () => {
+      while (!s.closed) {
+        const { value: vf, done } = await reader.read();
+        if (done) break;
+        try { encodeFrom(vf, vf.displayWidth, vf.displayHeight); } finally { vf.close(); }
+      }
+    })().catch(() => {});
+  } else {
+    // Safari / others: draw from a <video>; a Worker clock keeps ticking when the tab is in the background.
+    const video = s.video = document.createElement("video");
+    video.muted = true; video.playsInline = true; video.srcObject = stream;
+    await video.play();
+    const tick = URL.createObjectURL(new Blob([`setInterval(()=>postMessage(0), ${Math.round(1000 / FPS)})`], { type: "text/javascript" }));
+    s.clock = new Worker(tick);
+    s.clock.onmessage = () => { if (video.videoWidth) encodeFrom(video, video.videoWidth, video.videoHeight); };
+  }
+
+  ws.onmessage = ev => {
+    if (typeof ev.data !== "string") return;
+    if (ev.data === "key") s.needKey = true;
+    else if (ev.data.startsWith("fps:")) s.tabletFps = +ev.data.split(":")[1];
+  };
+  ws.onclose = () => { if (!s.closed) { stop(); setStatus("The tablet disconnected. Click Start sharing to reconnect.", true); } };
+  track.onended = () => { stop(); setStatus("Sharing stopped."); };
+
+  let lastBytes = 0;
+  s.statsTimer = setInterval(() => {
+    if (ws.readyState === 1) ws.send("ping");      // keep-alive: a still screen sends no video
+    const kbps = Math.round((s.bytes - lastBytes) * 8 / 1000); lastBytes = s.bytes;
+    statsEl.textContent = `Tablet: ${s.tabletFps} fps · ${kbps} kbit/s · encoder: ${config.codec} (${config.hardwareAcceleration})`;
+  }, 1000);
+
+  $("start").disabled = true; $("stop").disabled = false;
+  setStatus("✅ Sharing to the tablet. You can switch to other windows now; keep this tab open.");
+}
+
+function stop() {
+  const s = session; session = null;
+  if (!s) return;
+  s.closed = true;
+  clearInterval(s.statsTimer);
+  if (s.clock) s.clock.terminate();
+  if (s.reader) s.reader.cancel().catch(() => {});
+  try { s.track.stop(); } catch (e) {}
+  try { s.encoder.close(); } catch (e) {}
+  try { s.ws.close(); } catch (e) {}
+  $("start").disabled = !!unsupported; $("stop").disabled = true;
+  statsEl.textContent = "";
+}
+</script>
+</body>
+</html>

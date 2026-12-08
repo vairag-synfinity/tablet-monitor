@@ -1,0 +1,12 @@
+# private keys (kept only on the build machine - back them up!)
+*.p12
+*.jks
+*.keystore
+# build outputs and downloaded tools
+build/
+helpers/*/build/
+helpers/*/dist/
+helpers/windows/vendor/
+helpers/mac/tabmon
+__pycache__/
+*.pyc
